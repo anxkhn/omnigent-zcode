@@ -36,7 +36,9 @@ failed tools, file and image attachment delivery, cache cleanup, cancellation,
 timeout, workflow mode selection, two turns through the harness HTTP app, and both
 the ephemeral `omnigent run --no-session` and persistent server/host CLI paths.
 Persistent checks use an isolated database and explicitly forward custom ZCode
-configuration variables through Omnigent's host filter. A fake-CLI regression verifies multiple streamed
+configuration variables through Omnigent's host filter. Harness sockets and
+terminal temporary files also use private directories so startup maintenance
+does not scan shared runtime state. A fake-CLI regression verifies multiple streamed
 background turns retain the final result and resumable session ID.
 
 The workflow checks verify mode acceptance and tool exposure. They do not execute

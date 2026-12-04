@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -405,18 +406,25 @@ def test_real_cli_through_omnigent_run(real_zcode, monkeypatch, persistent):
     ]
     if not persistent:
         command.append("--no-session")
-    try:
-        result = subprocess.run(
-            command,
-            cwd=workspace,
-            capture_output=True,
-            text=True,
-            timeout=90,
-        )
-    finally:
-        for root in (data_dir, config_dir):
-            _, survivors = reap_leaked_omnigent_processes(root)
-            assert not survivors, f"Test processes survived cleanup: {survivors}"
+    # Harness sockets need a short path even when pytest's temp root is long.
+    with tempfile.TemporaryDirectory(prefix="oz-e2e-", dir="/tmp") as temp_root:
+        harness_root = Path(temp_root) / "h"
+        harness_root.mkdir()
+        monkeypatch.setenv("OMNIGENT_HARNESS_TMP_PARENT", str(harness_root))
+        for name in ("TMPDIR", "TMP", "TEMP"):
+            monkeypatch.setenv(name, temp_root)
+        try:
+            result = subprocess.run(
+                command,
+                cwd=workspace,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+        finally:
+            for root in (data_dir, config_dir):
+                _, survivors = reap_leaked_omnigent_processes(root)
+                assert not survivors, f"Test processes survived cleanup: {survivors}"
     assert result.returncode == 0, result.stdout + result.stderr
     assert "pong" in result.stdout
     assert requests
