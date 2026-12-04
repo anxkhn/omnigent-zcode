@@ -7,6 +7,8 @@ import base64
 import json
 import os
 import shutil
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -194,6 +196,36 @@ async def test_real_stream_reasoning_usage_and_resume(real_zcode):
         await executor.close()
 
 
+async def test_real_missing_default_model_needs_configuration(real_zcode):
+    executor, requests, _, _, _ = real_zcode
+    personal = Path(os.environ["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"])
+    config = json.loads(personal.read_text())
+    config["config"].pop("defaultModelSelection")
+    config["config"]["providerConfigRules"]["providerRules"] = []
+    config["config"]["modelConfigRules"]["manualProviderModelRules"] = []
+    personal.write_text(json.dumps(config))
+    try:
+        events = await collect(executor, "Say pong")
+        error = next(event for event in events if isinstance(event, ExecutorError))
+        assert not error.retryable
+        assert "default model in ZCode" in error.message
+        assert not requests
+    finally:
+        await executor.close()
+
+
+async def test_real_slash_command_does_not_report_empty_success(real_zcode):
+    executor, requests, _, _, _ = real_zcode
+    try:
+        events = await collect(executor, "/help")
+        assert not any(isinstance(event, TurnComplete) for event in events)
+        error = next(event for event in events if isinstance(event, ExecutorError))
+        assert "result summary" in error.message
+        assert not requests
+    finally:
+        await executor.close()
+
+
 @pytest.mark.parametrize(
     "tool,args,success",
     [
@@ -328,3 +360,65 @@ def test_real_cli_through_plugin_http_app(real_zcode, monkeypatch):
             assert response.status_code == 200, response.text
             assert "response.completed" in response.text
             assert "pong" in response.text
+
+
+@pytest.mark.parametrize("persistent", [False, True], ids=["ephemeral", "persistent"])
+def test_real_cli_through_omnigent_run(real_zcode, monkeypatch, persistent):
+    from omnigent.testing.process_reaper import reap_leaked_omnigent_processes
+
+    executor, requests, _, _, workspace = real_zcode
+    binary = workspace / "zcode"
+    binary.symlink_to(executor._zcode_path)
+    monkeypatch.setenv("PATH", f"{workspace}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("OMNIGENT_ZCODE_PATH", str(binary))
+    monkeypatch.setenv("OMNIGENT_SKIP_ONBOARD", "1")
+    monkeypatch.setenv("OMNIGENT_NO_UPDATE_CHECK", "1")
+    data_dir = Path(os.environ["OMNIGENT_DATA_DIR"])
+    config_dir = Path(os.environ["OMNIGENT_CONFIG_HOME"])
+    database = data_dir / "chat.db"
+    monkeypatch.setenv("OMNIGENT_DATABASE_URI", f"sqlite:///{database}")
+    monkeypatch.setenv("OMNIGENT_AUTH_PROVIDER", "header")
+    monkeypatch.setenv("OMNIGENT_LOCAL_SINGLE_USER", "1")
+    monkeypatch.setenv("OMNIGENT_HOST_NO_OPEN", "1")
+    monkeypatch.setenv(
+        "OMNIGENT_RUNNER_ENV_PASSTHROUGH",
+        ",".join(
+            [
+                "ZCODE_DATA_BASE_DIR",
+                "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE",
+                "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE",
+                "OMNIGENT_ZCODE_PATH",
+            ]
+        ),
+    )
+    command = [
+        sys.executable,
+        "-m",
+        "omnigent",
+        "run",
+        str(Path(__file__).parents[1] / "examples" / "zcode_hello.yaml"),
+        "--harness",
+        "zcode",
+        "-p",
+        "Say pong",
+        "--no-log",
+    ]
+    if not persistent:
+        command.append("--no-session")
+    try:
+        result = subprocess.run(
+            command,
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+    finally:
+        for root in (data_dir, config_dir):
+            _, survivors = reap_leaked_omnigent_processes(root)
+            assert not survivors, f"Test processes survived cleanup: {survivors}"
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "pong" in result.stdout
+    assert requests
+    if persistent:
+        assert database.is_file()

@@ -413,9 +413,27 @@ class ZCodeExecutor(Executor):
             detail = stream_error.message if stream_error is not None else stderr_text
             if not detail and summary is not None:
                 detail = summary.response
+            missing_model = any(
+                message in detail
+                for message in (
+                    "Select a model before sending a message",
+                    "Select a model before continuing",
+                )
+            )
+            if missing_model:
+                detail = "Configure a default model in ZCode before starting an Omnigent turn."
             yield ExecutorError(
                 message=f"ZCode exited with code {proc.returncode}: {detail[-500:]}",
-                retryable=True,
+                retryable=not missing_model,
+            )
+            return
+        if summary is None:
+            yield ExecutorError(
+                message=(
+                    "ZCode exited without a stream-json result summary. "
+                    "The output may be incomplete, or a CLI slash command bypassed print mode."
+                ),
+                retryable=False,
             )
             return
         if summary is not None and summary.session_id:

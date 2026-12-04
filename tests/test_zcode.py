@@ -92,9 +92,29 @@ if "scenario:permission" in prompt:
     emit({"type": "permission.requested", "payload": {
         "toolName": "shell", "requestId": "permission-1", "toolCallId": "call-1"
     }})
+if "scenario:missing-model" in prompt:
+    message = "Select a model before sending a message"
+    if "resume" in prompt:
+        message = "Select a model before continuing"
+    sys.stderr.write("Error: " + message + "\n")
+    sys.exit(1)
+if "scenario:plain-command" in prompt:
+    print("ZCode help output")
+    sys.exit(0)
+if "scenario:json-command" in prompt:
+    emit({"response": "command output", "sessionId": "sess-command"})
+    sys.exit(0)
+if "scenario:partial-stream" in prompt:
+    emit({"type": "model.streaming", "payload": {"kind": "text_delta", "delta": "partial"}})
+    sys.exit(0)
 
 emit({"type": "model.streaming", "payload": {"kind": "reasoning_delta", "delta": "think"}})
 emit({"type": "model.streaming", "payload": {"kind": "text_delta", "delta": "pong"}})
+if "scenario:background" in prompt:
+    emit({"type": "model.streaming", "payload": {"kind": "text_delta", "delta": " settled"}})
+    emit({"type": "result", "sessionId": "sess-background", "response": "settled",
+          "turnResponses": ["pong", "settled"], "usage": {"totalTokens": 12}})
+    sys.exit(0)
 if "scenario:tools" in prompt:
     emit({"type": "tool.updated", "payload": {"kind": "scheduled", "toolName": "shell",
           "toolCallId": "call-ok", "input": {"command": "pwd"}}})
@@ -267,6 +287,53 @@ async def test_executor_streams_resumes_and_marks_tools_internal(
     assert calls[0][calls[0].index("-p") + 1] == "SYSTEM\n\nscenario:tools"
     assert calls[1][calls[1].index("-p") + 1] == "again"
     assert calls[1][calls[1].index("--resume") + 1] == "sess-1"
+
+
+async def test_background_turn_preserves_final_summary(fake_zcode, tmp_path):
+    binary, log = fake_zcode
+    executor = ZCodeExecutor(zcode_path=str(binary), cwd=str(tmp_path))
+    try:
+        events = await _events(executor, "scenario:background")
+        assert [event.text for event in events if isinstance(event, TextChunk)] == [
+            "pong",
+            " settled",
+        ]
+        complete = next(event for event in events if isinstance(event, TurnComplete))
+        assert complete.response == "settled"
+        assert complete.usage == {"total_tokens": 12}
+        await _events(executor, "followup")
+        assert "sess-background" in _argv(log)[1]
+    finally:
+        await executor.close()
+
+
+@pytest.mark.parametrize("prompt", ["scenario:missing-model", "scenario:missing-model-resume"])
+async def test_missing_vendor_default_model_is_non_retryable(fake_zcode, tmp_path, prompt):
+    binary, _ = fake_zcode
+    executor = ZCodeExecutor(zcode_path=str(binary), cwd=str(tmp_path))
+    try:
+        events = await _events(executor, prompt)
+        error = next(event for event in events if isinstance(event, ExecutorError))
+        assert not error.retryable
+        assert "default model in ZCode" in error.message
+    finally:
+        await executor.close()
+
+
+@pytest.mark.parametrize("scenario", ["plain-command", "json-command", "partial-stream"])
+async def test_missing_result_does_not_report_success(fake_zcode, tmp_path, scenario):
+    binary, _ = fake_zcode
+    executor = ZCodeExecutor(zcode_path=str(binary), cwd=str(tmp_path))
+    try:
+        events = await _events(executor, f"scenario:{scenario}")
+        assert not any(isinstance(event, TurnComplete) for event in events)
+        error = next(event for event in events if isinstance(event, ExecutorError))
+        assert "result summary" in error.message
+        assert not error.retryable
+        assert not executor._session_map
+        assert not executor._system_prompt_sent
+    finally:
+        await executor.close()
 
 
 async def test_internal_marker_survives_executor_adapter(
