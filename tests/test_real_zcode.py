@@ -411,6 +411,7 @@ def test_real_cli_through_omnigent_run(real_zcode, monkeypatch, persistent):
         harness_root = Path(temp_root) / "h"
         harness_root.mkdir()
         monkeypatch.setenv("OMNIGENT_HARNESS_TMP_PARENT", str(harness_root))
+        monkeypatch.setenv("OMNIGENT_CODEX_NATIVE_STATE_DIR", str(Path(temp_root) / "codex"))
         for name in ("TMPDIR", "TMP", "TEMP"):
             monkeypatch.setenv(name, temp_root)
         try:
